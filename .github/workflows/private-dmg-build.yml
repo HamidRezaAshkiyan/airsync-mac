@@ -1,0 +1,81 @@
+name: Build AirSync private DMG (one time)
+
+on:
+  push:
+    branches:
+      - build/airsync-4.3.0-dmg-20261223
+    paths:
+      - .github/workflows/private-dmg-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check toolchain
+        run: |
+          xcodebuild -version
+          test "$(git rev-parse HEAD^)" = c8a893a6feb0014ec4f4ae25ec8a00b4f25bb311
+      - name: Compile the documented Self Compiled scheme
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project AirSync.xcodeproj -scheme 'AirSync Self Compiled' \
+            -configuration 'Self Compiled' -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/airsync-derived" \
+            -disableAutomaticPackageResolution \
+            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            REGISTER_APP_GROUPS=NO build
+      - name: Verify and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/airsync-derived/Build/Products/Self Compiled/AirSync.app"
+          test -d "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/AirSync"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist"
+          staging="$RUNNER_TEMP/staging"
+          mkdir -p "$staging" "$RUNNER_TEMP/encrypted"
+          ditto "$APP" "$staging/AirSync.app"
+          ln -s /Applications "$staging/Applications"
+          cp LICENSE "$staging/LICENSE.txt"
+          dmg="$RUNNER_TEMP/AirSync-4.3.0-SelfCompiled.dmg"
+          hdiutil create -volname 'AirSync Self Compiled' -srcfolder "$staging" -format UDZO -ov "$dmg"
+          hdiutil verify "$dmg"
+          cd "$RUNNER_TEMP"
+          shasum -a 256 AirSync-4.3.0-SelfCompiled.dmg > encrypted/SHA256SUMS.txt
+          umask 077
+          if [[ -x /opt/homebrew/opt/openssl@3/bin/openssl ]]; then export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"; fi
+          openssl rand -hex 32 > artifact-secret
+          cat > artifact-public.pem <<'PEM'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAippKvfyYHEpZgSmjFimN
+          qRlK4Bp1XA8bPGvu0Gpw0Rxt3x8osRkdCogKp+2IXJkCPTRg4hJRSOhYFk+5c69a
+          Tax/BK2isvnVoscYOXxKv6VpVF1brgtWtJ1FAO4kcGhiVoEuj/AMDGLLcswPZVsE
+          Qe/XntAwfAqwLob+y4LLV3AgM/Wq+0Nl+SJNE76zTz98F7M+0QvRRSEtNZ1EkqP7
+          qgfkdZM2nQYjnhMDIjhYI3Gwzik5Mc7ldcbC+mmuY3rklv+hpMeClrkYdSLIqHKZ
+          NkQReS3RLsQGeQIhuSVLS99xJJho1MbyCL7Q4Sm7uFpICd5E27qiHsUkhEda4Gq5
+          9cZW5yU/mMRggQaOE8YUGjxStNljJyaW8H7zXMFxR/rP/awxLViIAw2aYytu7EpJ
+          lByf2u7DJufoyPMPZmzFuuQ2xm9L6RjF70+b34iSeqWaMMinMTtqdVa9Bladl2pL
+          i9esulk4ol/ZmCMFjhVCAwM39yaPc88xTD27mMhUvZEpAgMBAAE=
+          -----END PUBLIC KEY-----
+          PEM
+          openssl pkeyutl -encrypt -pubin -inkey artifact-public.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in artifact-secret -out encrypted/key.enc
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass file:artifact-secret -in "$dmg" -out encrypted/AirSync.dmg.enc
+          rm -f artifact-secret "$dmg"
+      - name: Upload encrypted personal artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirSync-4.3.0-private-build
+          path: ${{ runner.temp }}/encrypted/
+          retention-days: 1
+          if-no-files-found: error
