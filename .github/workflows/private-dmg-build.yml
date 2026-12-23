@@ -18,11 +18,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Check toolchain
         run: |
           xcodebuild -version
-          test "$(git rev-parse HEAD^)" = c8a893a6feb0014ec4f4ae25ec8a00b4f25bb311
+          git merge-base --is-ancestor c8a893a6feb0014ec4f4ae25ec8a00b4f25bb311 HEAD
+          test "$(git diff --name-only c8a893a6feb0014ec4f4ae25ec8a00b4f25bb311 HEAD)" = .github/workflows/private-dmg-build.yml
       - name: Compile the documented Self Compiled scheme
         shell: bash
         run: |
@@ -41,7 +42,10 @@ jobs:
           APP="$RUNNER_TEMP/airsync-derived/Build/Products/Self Compiled/AirSync.app"
           test -d "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
-          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/AirSync"
+          archs="$(lipo -archs "$APP/Contents/MacOS/AirSync")"
+          printf 'Architectures: %s\n' "$archs"
+          case " $archs " in *" arm64 "*) ;; *) echo "Missing arm64"; exit 1 ;; esac
+          case " $archs " in *" x86_64 "*) ;; *) echo "Missing x86_64"; exit 1 ;; esac
           /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist"
           staging="$RUNNER_TEMP/staging"
           mkdir -p "$staging" "$RUNNER_TEMP/encrypted"
